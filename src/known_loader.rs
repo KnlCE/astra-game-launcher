@@ -249,7 +249,10 @@ pub const KEPT_SERVES_OTHER_PLUGINS: &str = "serves-other-plugins";
 /// RED4ext's plugin folder holds something that is not one of the ledger's own plugin folders (a
 /// plugin the player installed through ours; a link or a file in its place counts too), or one
 /// of our two files is no longer ours (the player put their own RED4ext over half of it).
-pub(crate) fn keep_red4ext(dirs: &GameDirs, ledger: &Ledger) -> bool {
+/// `also_ours` (folders below the install folder, as components) are the ledger's third parties
+/// that go with it or are carried over ([`crate::third_party`]): a plugin folder among them is
+/// the ledger's own too, while one it keeps for another mod is someone else's.
+pub(crate) fn keep_red4ext(dirs: &GameDirs, ledger: &Ledger, also_ours: &[Vec<String>]) -> bool {
     let ours: Vec<&crate::ledger::LedgerGameFile> = ledger
         .game_files
         .iter()
@@ -287,10 +290,20 @@ pub(crate) fn keep_red4ext(dirs: &GameDirs, ledger: &Ledger) -> bool {
     let Some(dir) = dir else {
         return false;
     };
+    let third = also_ours.iter().filter_map(|f| match f.as_slice() {
+        [a, b, name]
+            if a.eq_ignore_ascii_case(RED4EXT_PLUGINS[0])
+                && b.eq_ignore_ascii_case(RED4EXT_PLUGINS[1]) =>
+        {
+            Some(name.clone())
+        }
+        _ => None,
+    });
     let own: Vec<String> =
         crate::game_folders::claimed(dirs, ledger.game_files.iter().map(|g| g.rel.as_str()), None)
             .into_iter()
             .filter_map(|f| f.last().cloned())
+            .chain(third)
             .collect();
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return std::fs::symlink_metadata(&dir).is_ok();

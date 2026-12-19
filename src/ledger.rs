@@ -18,6 +18,7 @@ use crate::manifest::IntegrationInfo;
 use crate::pack_inbox::LedgerPackInbox;
 use crate::paths::{LEDGER_FILE, LOCK_FILE, check_regular_or_absent, write_atomic};
 use crate::plan::{GameAction, Provenance};
+use crate::third_party::LedgerThirdParty;
 
 /// The newest ledger schema this launcher reads. A ledger is WRITTEN as the lowest schema that
 /// carries it: 1, or 2 for a `proton` array (several overrides), or 3 for a game file shared with
@@ -32,12 +33,14 @@ use crate::plan::{GameAction, Provenance};
 /// [`crate::game_dirs`]), which an older launcher would look for below the program's folder,
 /// find missing, and so leave in the game for good at uninstall — or with a game file of a known
 /// loader recorded (`LedgerGameFile::loader`), whose uninstall an older launcher would not keep
-/// for the player's plugins that run through it (it reads no such field). [`read`] judges the
+/// for the player's plugins that run through it (it reads no such field), or 8 for one that
+/// placed a third party's mod in the game (`third_party`, [`crate::third_party`]), which an older
+/// launcher would uninstall leaving the mod behind with no record of it. [`read`] judges the
 /// schema before the shape, so from this launcher on a newer ledger is `schema-too-new` rather
-/// than a parse failure (launchers 0.3.1 and 0.4.1 already do: both refuse a schema-4 to 7
+/// than a parse failure (launchers 0.3.1 and 0.4.1 already do: both refuse a schema-4 to 8
 /// ledger so); a launcher from before schema 3 parsed the shape first and fails on a schema-3
 /// ledger with an `io` error naming the unknown action.
-pub const LEDGER_SCHEMA: u32 = 7;
+pub const LEDGER_SCHEMA: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -68,7 +71,8 @@ pub struct LedgerGame {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerFile {
-    /// Below the profile, `/`-separated.
+    /// Below the profile, `/`-separated (below the pack's folder for an accessory pack's file,
+    /// below its folder for a third party's).
     pub rel: String,
     pub sha256: String,
 }
@@ -196,6 +200,11 @@ pub struct Ledger {
     /// among `files`. Absent when there are none; a ledger with them is schema 6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessories: Option<LedgerAccessories>,
+    /// The mods by others this install placed in the game ([`crate::install_third_party`]), each
+    /// file with its digest; a player's own copy it used is never here. Absent when there are
+    /// none; a ledger with one is schema 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub third_party: Vec<LedgerThirdParty>,
 }
 
 /// `proton` is an object when there is one record (every ledger written before several overrides
@@ -262,7 +271,9 @@ pub(crate) fn read(profile: &Path) -> Result<Option<Ledger>> {
 
 /// The schema a ledger is written as: the lowest that can carry it.
 fn schema_for(ledger: &Ledger) -> u32 {
-    if ledger
+    if !ledger.third_party.is_empty() {
+        8
+    } else if ledger
         .game_files
         .iter()
         .any(|g| crate::game_dirs::below_game_root(&g.rel) || g.loader.is_some())

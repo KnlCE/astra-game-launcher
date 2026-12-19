@@ -105,7 +105,7 @@ impl std::fmt::Debug for GiPackage {
     }
 }
 
-fn unsafe_entry(entry: &str, reason: &str) -> LauncherError {
+pub(crate) fn unsafe_entry(entry: &str, reason: &str) -> LauncherError {
     LauncherError::new(codes::ZIP_UNSAFE_ENTRY)
         .with("entry", entry)
         .with("reason", reason)
@@ -220,64 +220,16 @@ impl GiPackage {
                 .with("got", got));
         }
 
-        let mut ar = ZipArchive::new(Cursor::new(zip))
-            .map_err(|e| unsafe_entry("", "not-a-zip").with("detail", e.to_string()))?;
-        if ar.len() > limits.max_entries {
-            return Err(LauncherError::new(codes::ZIP_TOO_MANY_ENTRIES)
-                .with("entries", ar.len().to_string())
-                .with("limit", limits.max_entries.to_string()));
-        }
-        // Before anything is read out of it, or decided from it: the zip is one archive to every
-        // reader (`zip_consistency`), so what is checked below is what a reader of local headers,
-        // the catalogue's ingest among them, would read too. The entry cap above bounds its work.
-        // One budget for this zip and every pack inside it that is read below.
-        let mut budget = crate::zip_consistency::Budget::new(limits.max_uncompressed_bytes);
-        crate::zip_consistency::check(&mut ar, zip, &mut budget)?;
-
-        // Every entry is checked, extracted or not.
-        let mut files: Vec<(usize, String, u64)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut total: u64 = 0;
-        for i in 0..ar.len() {
-            let f = ar
-                .by_index_raw(i)
-                .map_err(|e| unsafe_entry("", "corrupt").with("detail", e.to_string()))?;
-            let raw_name = f
-                .name()
-                .map_err(|e| unsafe_entry("", "name").with("detail", e.to_string()))?
-                .into_owned();
-            if f.name_raw().contains(&0) {
-                return Err(unsafe_entry(&raw_name, "name"));
-            }
-            let (name, mut is_dir) = entry_name(&raw_name)?;
-            if let Some(mode) = f.unix_mode() {
-                match mode & S_IFMT {
-                    S_IFLNK => return Err(unsafe_entry(&raw_name, "symlink")),
-                    S_IFDIR => is_dir = true,
-                    0 | S_IFREG => {}
-                    _ => return Err(unsafe_entry(&raw_name, "special-file")),
-                }
-            }
-            if f.is_symlink() {
-                return Err(unsafe_entry(&raw_name, "symlink"));
-            }
-            if let Some(reason) = crate::zip_consistency::unreadable(f.encrypted(), f.compression())
-            {
-                return Err(unsafe_entry(&raw_name, reason));
-            }
-            if !seen.insert(name.to_lowercase()) {
-                return Err(unsafe_entry(&raw_name, "duplicate"));
-            }
-            total = total.saturating_add(f.size());
-            if total > limits.max_uncompressed_bytes {
-                return Err(LauncherError::new(codes::TOO_LARGE)
-                    .with("uncompressed", "true")
-                    .with("limit", limits.max_uncompressed_bytes.to_string()));
-            }
-            if !is_dir {
-                files.push((i, name, f.size()));
-            }
-        }
+        let CheckedZip {
+            mut ar,
+            entries,
+            mut budget,
+        } = checked_zip(zip, limits)?;
+        let files: Vec<(usize, String, u64)> = entries
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| (e.index, e.name, e.size))
+            .collect();
 
         let Some(&(mi, _, msize)) = files.iter().find(|(_, n, _)| n == MANIFEST_FILE) else {
             return Err(LauncherError::new(codes::MANIFEST_MISSING));
@@ -610,8 +562,104 @@ impl GiPackage {
     }
 }
 
+/// One entry of a [`CheckedZip`].
+pub(crate) struct ZipEntry {
+    pub index: usize,
+    /// `/`-joined, no trailing `/`, every component one a manifest may name.
+    pub name: String,
+    /// The size its central record declares (what [`read_entry`] holds it to).
+    pub size: u64,
+    /// A folder entry (a trailing `/`, or a Unix folder mode).
+    pub is_dir: bool,
+}
+
+/// A zip whose every entry passed [`checked_zip`]: the archive, its entries in the zip's order,
+/// and what is left of the budget its consistency check spent.
+pub(crate) struct CheckedZip<'z> {
+    pub ar: ZipArchive<Cursor<&'z [u8]>>,
+    pub entries: Vec<ZipEntry>,
+    pub budget: crate::zip_consistency::Budget,
+}
+
+/// Opens `zip` and checks every entry, extracted or not, before anything is read out of it: at
+/// most `limits.max_entries`; one archive to every reader ([`crate::zip_consistency::check`],
+/// charged to one budget of `limits.max_uncompressed_bytes`); each name relative, with no `..`,
+/// no drive, no NUL and no component a manifest may not name (`zip-unsafe-entry{entry, reason}`:
+/// `absolute`, `empty`, `parent`, `name`); no link or special file (`symlink`, `special-file`);
+/// none encrypted or of another method than Stored and Deflated; no two names that one file
+/// system folding letter case takes for one (`duplicate`); declared sizes together at most
+/// `limits.max_uncompressed_bytes` (`too-large`). What a release ([`GiPackage::open`]) and a
+/// third party's archive ([`crate::third_party`]) are both held to, in one place.
+pub(crate) fn checked_zip<'z>(zip: &'z [u8], limits: &Limits) -> Result<CheckedZip<'z>> {
+    let mut ar = ZipArchive::new(Cursor::new(zip))
+        .map_err(|e| unsafe_entry("", "not-a-zip").with("detail", e.to_string()))?;
+    if ar.len() > limits.max_entries {
+        return Err(LauncherError::new(codes::ZIP_TOO_MANY_ENTRIES)
+            .with("entries", ar.len().to_string())
+            .with("limit", limits.max_entries.to_string()));
+    }
+    // Before anything is read out of it, or decided from it: the zip is one archive to every
+    // reader (`zip_consistency`), so what is checked below is what a reader of local headers,
+    // the catalogue's ingest among them, would read too. The entry cap above bounds its work.
+    // One budget for this zip and every pack inside it that is read later.
+    let mut budget = crate::zip_consistency::Budget::new(limits.max_uncompressed_bytes);
+    crate::zip_consistency::check(&mut ar, zip, &mut budget)?;
+
+    // Every entry is checked, extracted or not.
+    let mut entries: Vec<ZipEntry> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut total: u64 = 0;
+    for i in 0..ar.len() {
+        let f = ar
+            .by_index_raw(i)
+            .map_err(|e| unsafe_entry("", "corrupt").with("detail", e.to_string()))?;
+        let raw_name = f
+            .name()
+            .map_err(|e| unsafe_entry("", "name").with("detail", e.to_string()))?
+            .into_owned();
+        if f.name_raw().contains(&0) {
+            return Err(unsafe_entry(&raw_name, "name"));
+        }
+        let (name, mut is_dir) = entry_name(&raw_name)?;
+        if let Some(mode) = f.unix_mode() {
+            match mode & S_IFMT {
+                S_IFLNK => return Err(unsafe_entry(&raw_name, "symlink")),
+                S_IFDIR => is_dir = true,
+                0 | S_IFREG => {}
+                _ => return Err(unsafe_entry(&raw_name, "special-file")),
+            }
+        }
+        if f.is_symlink() {
+            return Err(unsafe_entry(&raw_name, "symlink"));
+        }
+        if let Some(reason) = crate::zip_consistency::unreadable(f.encrypted(), f.compression()) {
+            return Err(unsafe_entry(&raw_name, reason));
+        }
+        if !seen.insert(name.to_lowercase()) {
+            return Err(unsafe_entry(&raw_name, "duplicate"));
+        }
+        total = total.saturating_add(f.size());
+        if total > limits.max_uncompressed_bytes {
+            return Err(LauncherError::new(codes::TOO_LARGE)
+                .with("uncompressed", "true")
+                .with("limit", limits.max_uncompressed_bytes.to_string()));
+        }
+        entries.push(ZipEntry {
+            index: i,
+            name,
+            size: f.size(),
+            is_dir,
+        });
+    }
+    Ok(CheckedZip {
+        ar,
+        entries,
+        budget,
+    })
+}
+
 /// Reads one entry, never more than it declares: a header that lies about its size is refused.
-fn read_entry(
+pub(crate) fn read_entry(
     ar: &mut ZipArchive<Cursor<&[u8]>>,
     index: usize,
     name: &str,

@@ -26,6 +26,7 @@ use crate::pack_inbox::PackInboxPlan;
 use crate::package::GiPackage;
 use crate::paths::{FileState, absolute, file_state, find_any_case, resolve_lenient};
 use crate::steam_appinfo::{launch_executable, launch_programs, steam_roots, valve_anti_cheat};
+use crate::third_party::ThirdPartyPlan;
 
 /// What happens to one file beside the game's exe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +165,13 @@ pub struct InstallPlan {
     /// the package places none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessories: Option<AccessoriesPlan>,
+    /// The mods by others the integration needs (`[[integration.third_party]]`): what the
+    /// consent sheet shows beside "Install" — what, whose, which licence, from where, why — and
+    /// whether the player has each already. [`crate::install`] places none of them;
+    /// [`crate::install_third_party`] does, right after it. Empty (and absent from the JSON) when
+    /// the manifest declares none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub third_party: Vec<ThirdPartyPlan>,
 }
 
 impl InstallPlan {
@@ -395,10 +403,19 @@ mod limit {
     pub(super) const LAUNCH_OVERRIDE: &str = "launch-override";
     /// A launch argument that is (or holds) a path not under `${profile}/` or `${game}/`.
     pub(super) const LAUNCH_ARG_PATH: &str = "launch-arg-path";
+    /// `[[integration.third_party]]`: Astra's own integrations only.
+    pub(super) const THIRD_PARTY: &str = "third-party";
 }
 
 fn community_limit(rule: &str) -> LauncherError {
     LauncherError::new(codes::COMMUNITY_LIMIT).with("rule", rule)
+}
+
+/// `community-limit{rule=third-party, id}`: what planning refuses a community integration's
+/// `[[integration.third_party]]` with, and what [`crate::install_third_party`] refuses a
+/// community install with again.
+pub(crate) fn third_party_limit(id: &str) -> LauncherError {
+    community_limit(limit::THIRD_PARTY).with("id", id)
 }
 
 /// The override values a community integration may ask Proton for.
@@ -446,7 +463,10 @@ fn arg_stays_inside(arg: &str) -> bool {
 ///    of the player's beside the program is), or with a value other than `native,builtin` /
 ///    `n,b`;
 /// 4. `community-limit{rule=launch-arg-path, field}` for an argument holding a path that is not
-///    under `${profile}/` or `${game}/` ([`arg_stays_inside`]).
+///    under `${profile}/` or `${game}/` ([`arg_stays_inside`]);
+/// 5. `community-limit{rule=third-party, id}` for any `[[integration.third_party]]`: a download
+///    from someone else's release into the game is Astra's own integrations' only, until a
+///    review of what a community one may fetch says otherwise ([`crate::third_party`]).
 ///
 /// [`plan_install_in`] refuses a community plan with the first; [`crate::Manifest::lint`]
 /// reports them all (`gi-probe check`). Astra's own integrations are not asked.
@@ -508,6 +528,9 @@ pub(crate) fn community_limits(m: &Manifest) -> Vec<LauncherError> {
                 community_limit(limit::LAUNCH_ARG_PATH).with("field", format!("launch.args[{i}]")),
             );
         }
+    }
+    for t in m.third_party() {
+        out.push(third_party_limit(&t.id));
     }
     out
 }
@@ -1384,6 +1407,17 @@ pub(crate) fn plan_install_with(
         Some(l) if crate::install::placed_in(game, l, exe_dir)? => Some(l),
         _ => None,
     };
+    // The mods by others it needs, and whether the player has each already: a folder the
+    // installed integration owns — a copy it recorded there, or one of its game files, in the
+    // folders it placed them in — is not the player's.
+    let owned = match &existing {
+        Some(l) if l.game.dir == crate::paths::plain(&game_dir) => {
+            let placed = crate::install::placed_dirs(game, l);
+            crate::third_party::owned_by(l, placed.as_ref().unwrap_or(&dirs))
+        }
+        _ => Vec::new(),
+    };
+    let third_party = crate::third_party::plan(m, dirs.root(), &owned);
 
     let exe_path = exe_dir.join(game.exe_file_name()?);
     let exe_machine = doorstop::pe_machine_of_file(&exe_path);
@@ -1408,6 +1442,14 @@ pub(crate) fn plan_install_with(
                 .with("detail", format!("two sources for {s}")));
         }
     }
+    // A `${game}` file in a third party's folder, now that the program's folder is known (a
+    // `${game_root}` one is refused by the manifest itself; `[[config_writes]]` stay in the
+    // profile, which may not overlap the game).
+    crate::third_party::check_planned_game_files(
+        m.third_party(),
+        &dirs,
+        spellings.iter().map(String::as_str),
+    )?;
     for (f, spelled) in pkg.game_files.iter().zip(&spellings) {
         let real = dirs.real_case(&GameDirs::checked(spelled)?)?;
         let rel = real.join("/");
@@ -1581,6 +1623,7 @@ pub(crate) fn plan_install_with(
         engine_descriptor,
         pack_inbox,
         accessories,
+        third_party,
     })
 }
 
