@@ -10,7 +10,8 @@ use crate::error::{LauncherError, Result, codes};
 
 /// One progress step. `stage` is a code: "profile-files", "pack-inbox" (the packs handed to the
 /// desktop companion, `${astra_pack_inbox}`), "accessories" (the accessory packs placed for it,
-/// `${astra_accessories}`) or "game-files".
+/// `${astra_accessories}`), "game-files", or "third-party" ([`crate::install_third_party`]: one
+/// step per mod by someone else, done or not).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Progress {
     pub stage: &'static str,

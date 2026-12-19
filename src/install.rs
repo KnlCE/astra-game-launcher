@@ -41,6 +41,7 @@ use crate::plan::{
 use crate::proton;
 use crate::running::refuse_if_running;
 use crate::safe_dir::{self, SafeDir};
+use crate::third_party::{self, ThirdPartyKept, ThirdPartyPlan};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UninstallReport {
@@ -102,6 +103,15 @@ pub struct UninstallReport {
     /// 0.8.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessories: Option<AccessoriesReport>,
+    /// The ids of the mods by others the install placed ([`crate::install_third_party`]) that are
+    /// gone now, with the folders they left empty. Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub third_party_removed: Vec<String>,
+    /// The ones left in the game, each with its folder and why ([`crate::third_party`]): another
+    /// mod may need it, or a file of it changed since. Never a `restore-partial`: the game's own
+    /// files are not touched by it. Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_third_party: Vec<ThirdPartyKept>,
 }
 
 /// [`UninstallReport::kept_reasons`]: the folder of a file we added gained, since, a name that
@@ -245,7 +255,12 @@ pub fn install_in(
         // What an older Astra left beside the program, and no ledger names: gone before ours
         // arrive.
         remove_former(dirs.exe(), &plan.former_files)?;
-        let ledger = new_ledger(pkg, plan, game, &accept, loader_baseline, proxy_folders)?;
+        let mut ledger = new_ledger(pkg, plan, game, &accept, loader_baseline, proxy_folders)?;
+        // The replaced install's third parties this one declares again stay where they are,
+        // recorded now by this ledger.
+        if let Some(old) = &old {
+            ledger.third_party = third_party::carried(old, pkg.manifest(), dirs.root());
+        }
         ledger::write(&profile, &ledger)?;
         Ok(ledger)
     })();
@@ -253,6 +268,14 @@ pub fn install_in(
         if let Some(old) = handed_over {
             let _ = pack_inbox::undo(&profile, old, None);
             let _ = accessories::undo(&profile, old, None);
+        }
+        // A third party left in place for this install, which now records nothing: undone by
+        // the rule as an uninstall would, or nobody ever would.
+        if let (Some(old), Some(old_root)) = (&old, &old_root) {
+            let verdicts = third_party::verdicts(old_root, old, &[]);
+            if let Ok(undone) = third_party::undo(old_root, old, &verdicts) {
+                game_folders::remove_emptied_parents(old_root, old, &undone.files);
+            }
         }
     })?;
 
@@ -340,6 +363,9 @@ fn new_ledger(
         proxy_folders,
         pack_inbox: plan.pack_inbox.as_ref().map(pack_inbox::ledger_of),
         accessories: plan.accessories.as_ref().map(accessories::ledger_of),
+        // None placed yet: an update carries the replaced install's over (`install_in`), and
+        // `install_third_party` records each one it places.
+        third_party: Vec::new(),
     })
 }
 
@@ -461,7 +487,8 @@ pub(crate) fn uninstall_ledger(
     readd: &[GameFileAction],
     again: Option<&InstallPlan>,
 ) -> Result<UninstallReport> {
-    let mut report = undo_game(profile, game, dirs, ledger, readd)?;
+    let again_third_party = again.map(|a| a.third_party.as_slice()).unwrap_or_default();
+    let mut report = undo_game(profile, game, dirs, ledger, readd, again_third_party)?;
 
     // The Doorstop 3 entry shim a Play wrote beside the preloader is in no ledger: it goes first,
     // so the folder it was in can empty out below.
@@ -499,13 +526,17 @@ pub(crate) fn uninstall_ledger(
 /// `readd`, the plan of the integration replacing this one, adds it again right away. A shared
 /// proxy (`share-loader`) still there keeps its override as well. So does a hijack-named file we
 /// added whose folder gained, since, a name that can carry another loader
-/// ([`proxy_folder_gained`], reported in `kept_reasons`).
+/// ([`proxy_folder_gained`], reported in `kept_reasons`). The mods by others the install placed
+/// go by their own rule ([`crate::third_party`]), judged before anything is undone: kept while
+/// another mod may need them, carried over when `again_third_party` — the plan of the
+/// integration replacing this one — declares the same again.
 fn undo_game(
     profile: &Path,
     game: &GameTarget,
     dirs: &GameDirs,
     ledger: &Ledger,
     readd: &[GameFileAction],
+    again_third_party: &[ThirdPartyPlan],
 ) -> Result<UninstallReport> {
     // A ledger is a file on disk: a Proton record is acted on only for this game's own prefix and
     // when nothing in it could put a line of its own into `user.reg`. Any other is never written,
@@ -535,7 +566,12 @@ fn undo_game(
         warnings: Vec::new(),
         pack_inbox: None,
         accessories: None,
+        third_party_removed: Vec::new(),
+        kept_third_party: Vec::new(),
     };
+    // Before anything is undone: whether another mod may still need each third party, judged on
+    // the folders as the player left them.
+    let third_party_verdicts = third_party::verdicts(dirs, ledger, again_third_party);
     let readded = |rel: &str| {
         readd
             .iter()
@@ -545,11 +581,14 @@ fn undo_game(
     let mut kept_dlls: Vec<String> = Vec::new();
     // A RED4ext we placed that the player's own plugins load through now stays, both files —
     // unless the update replacing this install places it again right away.
-    let keep_red4ext = known_loader::keep_red4ext(dirs, ledger)
-        && !ledger
-            .game_files
-            .iter()
-            .any(|g| g.loader.is_some() && readded(&g.rel));
+    let keep_red4ext = known_loader::keep_red4ext(
+        dirs,
+        ledger,
+        &third_party::staying_ours(ledger, &third_party_verdicts),
+    ) && !ledger
+        .game_files
+        .iter()
+        .any(|g| g.loader.is_some() && readded(&g.rel));
     // A game file we had replaced is gone: the player's is not back (no backup goes back over
     // anything but our file), and `kept` cannot name what is not there.
     let mut replaced_gone = false;
@@ -669,11 +708,18 @@ fn undo_game(
         }
     }
 
+    // The mods by others the install placed: their files that are still ours.
+    let undone = third_party::undo(dirs, ledger, &third_party_verdicts)?;
+    report.third_party_removed = undone.removed;
+    report.kept_third_party = undone.kept;
+
     // A folder the files claimed goes once nothing is left in it; one something stays in keeps a
     // hold naming the integration (`crate::game_folders`).
     game_folders::leave(dirs, ledger);
-    // And the folders our removed `${game_root}` files were in, once empty (0.9.1).
-    game_folders::remove_emptied_parents(dirs, ledger, &report.removed);
+    // And the folders our removed `${game_root}` files were in, once empty (0.9.1), the third
+    // parties' among them.
+    let emptied: Vec<String> = report.removed.iter().cloned().chain(undone.files).collect();
+    game_folders::remove_emptied_parents(dirs, ledger, &emptied);
 
     // An override that loads a kept proxy stays: under Proton their loader needs it as ours did.
     let (left, restore): (Vec<_>, Vec<_>) = proton_records
@@ -918,7 +964,7 @@ pub fn restore_game_files(profile_dir: &Path, game: &GameTarget) -> Result<Unins
     };
     refuse_if_running(&game.exe_file_name()?)?;
     let dirs = placed_dirs(game, &ledger)?;
-    let mut report = undo_game(&profile, game, &dirs, &ledger, &[])?;
+    let mut report = undo_game(&profile, game, &dirs, &ledger, &[], &[])?;
     report.former_removed = sweep_former(dirs.exe(), &ledger);
     // A file we replaced whose original is not back (and is no older Astra's file): its backup
     // stays, recorded, while it still holds what was backed up.
@@ -963,6 +1009,8 @@ pub fn restore_game_files(profile_dir: &Path, game: &GameTarget) -> Result<Unins
         proton: Vec::new(),
         loader_baseline: Vec::new(),
         proxy_folders: Vec::new(),
+        // Each one was removed, or is left to the player and reported (`kept_third_party`).
+        third_party: Vec::new(),
         ..ledger
     };
     ledger::write(&profile, &restored)?;

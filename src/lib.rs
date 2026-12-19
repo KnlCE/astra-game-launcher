@@ -10,14 +10,17 @@
 //! [`plan_install_in`] when the game's engine may be one an engine descriptor describes, and
 //! [`plan_install_with_user_pack_root`] when the integration hands the desktop companion its own
 //! animation packs);
-//! [`install`] does that and writes a ledger; [`prepare_launch`] builds the command and
+//! [`install`] does that and writes a ledger, and [`install_third_party`] then downloads the mods
+//! by others it needs from their authors' own releases ([`third_party`]); [`prepare_launch`]
+//! builds the command and
 //! [`launch`] starts it (granting Flathub's Steam the profile folder first: [`flatpak`]); [`uninstall`] puts everything back, and [`restore_game_files`] puts the
 //! game's files back and keeps the profile (a withdrawn integration).
 //!
 //! Every refusal is a [`LauncherError`]: a stable code plus params. The library never elevates,
 //! never runs a program from a package, and writes into the game folder only the files the
 //! manifest names beside the exe, each one pinned by its digest and backed up when it replaces
-//! a game file.
+//! a game file, and the files of a third party's archive whose digest the manifest pins, never
+//! over anything ([`install_third_party`]).
 
 mod accessories;
 pub mod anti_cheat_services;
@@ -53,6 +56,7 @@ mod running;
 mod safe_dir;
 pub mod steam_appinfo;
 mod steam_userconfig;
+pub mod third_party;
 mod wine;
 mod zip_consistency;
 
@@ -131,6 +135,10 @@ pub use steam_appinfo::{
     valve_anti_cheat, valve_anti_cheat_of,
 };
 pub use steam_userconfig::{launch_options_pass_doorstop, steam_user_launch_options};
+pub use third_party::{
+    LedgerThirdParty, ThirdParty, ThirdPartyEntry, ThirdPartyKept, ThirdPartyOutcome,
+    ThirdPartyPlan, ThirdPartyReport, install_third_party,
+};
 
 /// The ledger's file name inside a profile.
 pub const LEDGER_FILE_NAME: &str = paths::LEDGER_FILE;

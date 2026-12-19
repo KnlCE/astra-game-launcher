@@ -33,11 +33,17 @@
 //!   characters, art and audio, one entry each ([`crate::content`]). Its shape and a path declared
 //!   twice (`content-duplicate`) are refused here; whether the release's files are what it
 //!   declares is [`crate::GiPackage::content`]'s.
+//! - `[[integration.third_party]]` ([`Manifest::third_party`]): a free mod by someone else
+//!   that a feature of the integration needs, downloaded from its author's own GitHub release
+//!   ([`crate::third_party`]). It acts, so an unknown key is `unknown-key`; its source, digest,
+//!   size and folders are held here. A launcher from before it installs the integration without
+//!   the mod.
 //! - `[[integration.uses]]`, and any key of [`crate::reserved::INTEGRATION_RESERVED_KEYS`]:
 //!   reserved for a later schema, refused (`unknown-key{reason=reserved}`).
 //!
 //! None of these changes what [`IntegrationInfo`], [`crate::InstallPlan`] or [`crate::Ledger`]
-//! serialise to.
+//! serialise to, except `[[integration.third_party]]`: [`crate::InstallPlan::third_party`] and,
+//! once one is placed, [`crate::Ledger::third_party`].
 //!
 //! One thing outside `[integration.*]` is newer than 0.3.1: the `[[files]]` destination
 //! `${astra_pack_inbox}` (the integration's own animation packs, handed to the desktop companion;
@@ -59,6 +65,7 @@ use crate::engines::{Descriptor, EngineCode};
 use crate::error::{LauncherError, Result, codes};
 use crate::mods::ModsDecl;
 use crate::paths::{JailPath, Root, check_component, parse_jailed, relative_components};
+use crate::third_party::{self, ThirdParty};
 
 /// The newest manifest schema this launcher reads.
 pub const SCHEMA: u32 = 1;
@@ -244,6 +251,8 @@ struct IntegrationTables {
     sdk_unusable: bool,
     /// `[[integration.content]]`, in the manifest's order (empty when absent).
     content: Vec<ContentPart>,
+    /// `[[integration.third_party]]`, in the manifest's order (empty when absent).
+    third_party: Vec<ThirdParty>,
 }
 
 // `toml::Value` is not `Eq` (it may hold a float); the tables are equal when their values are.
@@ -258,6 +267,7 @@ impl PartialEq for IntegrationTables {
             && self.sdk == o.sdk
             && self.sdk_unusable == o.sdk_unusable
             && self.content == o.content
+            && self.third_party == o.third_party
     }
 }
 
@@ -351,7 +361,7 @@ pub fn wine_dll_overrides(overrides: &[(String, String)]) -> Option<String> {
     })
 }
 
-fn invalid(key: &str, detail: impl Into<String>) -> LauncherError {
+pub(crate) fn invalid(key: &str, detail: impl Into<String>) -> LauncherError {
     LauncherError::new(codes::MANIFEST_INVALID)
         .with("key", key)
         .with("detail", detail)
@@ -407,7 +417,7 @@ fn extension(name: &str) -> String {
 }
 
 /// A list of strings at `key`, or `manifest-invalid`.
-fn string_list(v: &toml::Value, key: &str) -> Result<Vec<String>> {
+pub(crate) fn string_list(v: &toml::Value, key: &str) -> Result<Vec<String>> {
     let toml::Value::Array(items) = v else {
         return Err(invalid(key, "must be an array of strings"));
     };
@@ -590,6 +600,9 @@ impl IntegrationTables {
         }
         if let Some(v) = integration.get(content::TABLE) {
             t.content = content::read_table(v)?;
+        }
+        if let Some(v) = integration.get(third_party::TABLE) {
+            t.third_party = third_party::read_table(v)?;
         }
         if let Some(v) = integration.get("engine") {
             t.engine = Some((v.clone(), Descriptor::from_toml_value(v)));
@@ -892,6 +905,10 @@ impl Manifest {
                 return Err(invalid(&format!("{key}.sha256"), "64 hex digits"));
             }
         }
+        third_party::check_game_files(
+            &self.tables.third_party,
+            (0..self.game_files.len()).map(|n| (n, self.game_file_dest(n))),
+        )?;
 
         let mut vars = BTreeSet::new();
         for a in &self.launch.args {
@@ -1075,6 +1092,13 @@ impl Manifest {
     /// [`crate::GiPackage::content`] holds the release's files to it.
     pub fn content(&self) -> &[ContentPart] {
         &self.tables.content
+    }
+
+    /// `[[integration.third_party]]`: the mods by others a feature of the integration needs, in
+    /// the manifest's order (empty when it declares none). What the consent sheet shows
+    /// ([`crate::InstallPlan::third_party`]) and [`crate::install_third_party`] places.
+    pub fn third_party(&self) -> &[ThirdParty] {
+        &self.tables.third_party
     }
 
     /// `capability-undeclared{capability, variable}` when the manifest hands `${bridge_token}` on

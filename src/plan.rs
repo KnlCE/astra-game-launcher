@@ -26,6 +26,7 @@ use crate::pack_inbox::PackInboxPlan;
 use crate::package::GiPackage;
 use crate::paths::{FileState, absolute, file_state, find_any_case, resolve_lenient};
 use crate::steam_appinfo::{launch_executable, launch_programs, steam_roots, valve_anti_cheat};
+use crate::third_party::ThirdPartyPlan;
 
 /// What happens to one file beside the game's exe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +165,13 @@ pub struct InstallPlan {
     /// the package places none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessories: Option<AccessoriesPlan>,
+    /// The mods by others the integration needs (`[[integration.third_party]]`): what the
+    /// consent sheet shows beside "Install" — what, whose, which licence, from where, why — and
+    /// whether the player has each already. [`crate::install`] places none of them;
+    /// [`crate::install_third_party`] does, right after it. Empty (and absent from the JSON) when
+    /// the manifest declares none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub third_party: Vec<ThirdPartyPlan>,
 }
 
 impl InstallPlan {
@@ -395,6 +403,8 @@ mod limit {
     pub(super) const LAUNCH_OVERRIDE: &str = "launch-override";
     /// A launch argument that is (or holds) a path not under `${profile}/` or `${game}/`.
     pub(super) const LAUNCH_ARG_PATH: &str = "launch-arg-path";
+    /// `[[integration.third_party]]`: Astra's own integrations only.
+    pub(super) const THIRD_PARTY: &str = "third-party";
 }
 
 fn community_limit(rule: &str) -> LauncherError {
@@ -446,7 +456,10 @@ fn arg_stays_inside(arg: &str) -> bool {
 ///    of the player's beside the program is), or with a value other than `native,builtin` /
 ///    `n,b`;
 /// 4. `community-limit{rule=launch-arg-path, field}` for an argument holding a path that is not
-///    under `${profile}/` or `${game}/` ([`arg_stays_inside`]).
+///    under `${profile}/` or `${game}/` ([`arg_stays_inside`]);
+/// 5. `community-limit{rule=third-party, id}` for any `[[integration.third_party]]`: a download
+///    from someone else's release into the game is Astra's own integrations' only, until a
+///    review of what a community one may fetch says otherwise ([`crate::third_party`]).
 ///
 /// [`plan_install_in`] refuses a community plan with the first; [`crate::Manifest::lint`]
 /// reports them all (`gi-probe check`). Astra's own integrations are not asked.
@@ -508,6 +521,9 @@ pub(crate) fn community_limits(m: &Manifest) -> Vec<LauncherError> {
                 community_limit(limit::LAUNCH_ARG_PATH).with("field", format!("launch.args[{i}]")),
             );
         }
+    }
+    for t in m.third_party() {
+        out.push(community_limit(limit::THIRD_PARTY).with("id", t.id.clone()));
     }
     out
 }
@@ -1384,6 +1400,9 @@ pub(crate) fn plan_install_with(
         Some(l) if crate::install::placed_in(game, l, exe_dir)? => Some(l),
         _ => None,
     };
+    // The mods by others it needs, and whether the player has each already (a folder the
+    // installed integration placed one in is not the player's).
+    let third_party = crate::third_party::plan(m, dirs.root(), existing.as_ref());
 
     let exe_path = exe_dir.join(game.exe_file_name()?);
     let exe_machine = doorstop::pe_machine_of_file(&exe_path);
@@ -1581,6 +1600,7 @@ pub(crate) fn plan_install_with(
         engine_descriptor,
         pack_inbox,
         accessories,
+        third_party,
     })
 }
 

@@ -204,7 +204,7 @@ pub mod codes {
     pub const LOADER_UNDECLARED: &str = "loader-undeclared";
     /// A community integration does what only Astra's own may (`rule` = `game-file-folder` with
     /// `file`, `exe-not-a-program` with `exe`, `launch-env`, `launch-override` or
-    /// `launch-arg-path` with `field`).
+    /// `launch-arg-path` with `field`, `third-party` with `id`).
     pub const COMMUNITY_LIMIT: &str = "community-limit";
     // A game integration's own content: `[[integration.content]]` (`crate::content`, AstraPlugins
     // `manifest.md` §2.7; the spec's `E_CONTENT_*`). `field` names the entry, `path` the file.
@@ -295,8 +295,16 @@ pub mod codes {
     /// integration's own `<id>` folder below `${game}` or `${game_root}` (`crate::game_folders`) —
     /// exists, in any letter case, and is not this integration's (the player's own plugin, a
     /// folder of the game's, another integration's): never written into (`folder`, as the plan
-    /// spells it).
+    /// spells it). Also a third party's folder that something arrived in while its archive was
+    /// being unpacked (`crate::third_party`: that entry is `unavailable`).
     pub const GAME_FOLDER_TAKEN: &str = "game-folder-taken";
+    // `[[integration.third_party]]`: a free mod by someone else that an integration needs,
+    // downloaded from its author's own GitHub release (`crate::third_party`).
+    /// Its `url` or `page` (`field`) is not its author's GitHub release (`reason` = `not-https`,
+    /// `host`, `path`: not `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`
+    /// for `url`, or not below `https://github.com/<owner>/<repo>` for `page`; `other-repo`:
+    /// `page` names another repository than `url`). No mirror and no other host is ever asked.
+    pub const THIRD_PARTY_SOURCE: &str = "third-party-source";
     // Other.
     pub const MISSING_VARIABLE: &str = "missing-variable";
     /// A variable's value holds a character it may not carry (a newline into an INI, a NUL).
@@ -404,6 +412,7 @@ pub mod codes {
         ACCESSORY_PACK_INVALID,
         ACCESSORY_PACK_TAKEN,
         GAME_FOLDER_TAKEN,
+        THIRD_PARTY_SOURCE,
         MISSING_VARIABLE,
         INVALID_VARIABLE,
         CANCELLED,
@@ -657,6 +666,9 @@ impl LauncherError {
             }
             codes::GAME_FOLDER_TAKEN => {
                 "the integration's files would go into a folder in the game that is someone else's"
+            }
+            codes::THIRD_PARTY_SOURCE => {
+                "astra-gi.toml downloads a mod by someone else from somewhere other than its author's GitHub release"
             }
             codes::MISSING_VARIABLE => "a variable the integration needs was not given",
             codes::INVALID_VARIABLE => "a variable's value holds a forbidden character",
