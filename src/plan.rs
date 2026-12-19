@@ -411,6 +411,13 @@ fn community_limit(rule: &str) -> LauncherError {
     LauncherError::new(codes::COMMUNITY_LIMIT).with("rule", rule)
 }
 
+/// `community-limit{rule=third-party, id}`: what planning refuses a community integration's
+/// `[[integration.third_party]]` with, and what [`crate::install_third_party`] refuses a
+/// community install with again.
+pub(crate) fn third_party_limit(id: &str) -> LauncherError {
+    community_limit(limit::THIRD_PARTY).with("id", id)
+}
+
 /// The override values a community integration may ask Proton for.
 const COMMUNITY_OVERRIDE_VALUES: &[&str] = &["native,builtin", "n,b"];
 
@@ -523,7 +530,7 @@ pub(crate) fn community_limits(m: &Manifest) -> Vec<LauncherError> {
         }
     }
     for t in m.third_party() {
-        out.push(community_limit(limit::THIRD_PARTY).with("id", t.id.clone()));
+        out.push(third_party_limit(&t.id));
     }
     out
 }
@@ -1400,9 +1407,17 @@ pub(crate) fn plan_install_with(
         Some(l) if crate::install::placed_in(game, l, exe_dir)? => Some(l),
         _ => None,
     };
-    // The mods by others it needs, and whether the player has each already (a folder the
-    // installed integration placed one in is not the player's).
-    let third_party = crate::third_party::plan(m, dirs.root(), existing.as_ref());
+    // The mods by others it needs, and whether the player has each already: a folder the
+    // installed integration owns — a copy it recorded there, or one of its game files, in the
+    // folders it placed them in — is not the player's.
+    let owned = match &existing {
+        Some(l) if l.game.dir == crate::paths::plain(&game_dir) => {
+            let placed = crate::install::placed_dirs(game, l);
+            crate::third_party::owned_by(l, placed.as_ref().unwrap_or(&dirs))
+        }
+        _ => Vec::new(),
+    };
+    let third_party = crate::third_party::plan(m, dirs.root(), &owned);
 
     let exe_path = exe_dir.join(game.exe_file_name()?);
     let exe_machine = doorstop::pe_machine_of_file(&exe_path);
@@ -1427,6 +1442,14 @@ pub(crate) fn plan_install_with(
                 .with("detail", format!("two sources for {s}")));
         }
     }
+    // A `${game}` file in a third party's folder, now that the program's folder is known (a
+    // `${game_root}` one is refused by the manifest itself; `[[config_writes]]` stay in the
+    // profile, which may not overlap the game).
+    crate::third_party::check_planned_game_files(
+        m.third_party(),
+        &dirs,
+        spellings.iter().map(String::as_str),
+    )?;
     for (f, spelled) in pkg.game_files.iter().zip(&spellings) {
         let real = dirs.real_case(&GameDirs::checked(spelled)?)?;
         let rel = real.join("/");

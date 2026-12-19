@@ -305,6 +305,12 @@ pub mod codes {
     /// for `url`, or not below `https://github.com/<owner>/<repo>` for `page`; `other-repo`:
     /// `page` names another repository than `url`). No mirror and no other host is ever asked.
     pub const THIRD_PARTY_SOURCE: &str = "third-party-source";
+    /// The copy of a third party an earlier install placed (`folder`) is not as it was placed —
+    /// `reason` = `changed` (a file of ours changed, or a link or a folder in its place),
+    /// `missing` (a file of ours gone while others stay), `not-ours` (the folder holds something
+    /// its record does not name, or is reached through a link) — so it is neither used as ours
+    /// nor replaced by a newer one: left exactly as it is, and still recorded.
+    pub const THIRD_PARTY_CHANGED: &str = "third-party-changed";
     // Other.
     pub const MISSING_VARIABLE: &str = "missing-variable";
     /// A variable's value holds a character it may not carry (a newline into an INI, a NUL).
@@ -413,6 +419,7 @@ pub mod codes {
         ACCESSORY_PACK_TAKEN,
         GAME_FOLDER_TAKEN,
         THIRD_PARTY_SOURCE,
+        THIRD_PARTY_CHANGED,
         MISSING_VARIABLE,
         INVALID_VARIABLE,
         CANCELLED,
@@ -669,6 +676,9 @@ impl LauncherError {
             }
             codes::THIRD_PARTY_SOURCE => {
                 "astra-gi.toml downloads a mod by someone else from somewhere other than its author's GitHub release"
+            }
+            codes::THIRD_PARTY_CHANGED => {
+                "the mod by someone else that Astra installed earlier was changed since, so it is left as it is"
             }
             codes::MISSING_VARIABLE => "a variable the integration needs was not given",
             codes::INVALID_VARIABLE => "a variable's value holds a forbidden character",

@@ -368,7 +368,13 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// can name, and unique in this process.
 pub(crate) fn temp_name(name: &str) -> String {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!(".{name}{TEMP_MARK}{}-{n}", std::process::id())
+    format!("{}{}-{n}", temp_prefix(name), std::process::id())
+}
+
+/// What every [`temp_name`] of `name` begins with: a name that holds it is a launcher's own,
+/// since no manifest can spell one ([`check_component`]).
+pub(crate) fn temp_prefix(name: &str) -> String {
+    format!(".{name}{TEMP_MARK}")
 }
 
 /// Writes `bytes` to `target` through a temporary file in the same folder and a rename, so a

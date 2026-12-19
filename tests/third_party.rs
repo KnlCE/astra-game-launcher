@@ -440,8 +440,8 @@ fn an_archive_reaching_outside_its_folder_leaves_nothing_behind() {
 }
 
 /// An update whose manifest declares the same third party (id, digest, folder) carries the
-/// record over: nothing removed, nothing downloaded again. One that changes its digest undoes
-/// the old one and downloads the new; one that drops it undoes it.
+/// record over: nothing removed, nothing downloaded again. One that changes its digest carries
+/// the old copy over as it is, and the download replaces it; one that drops it undoes it.
 #[test]
 fn an_update_carries_it_over_and_a_change_replaces_it() {
     let w = World::new("update");
@@ -476,18 +476,21 @@ fn an_update_carries_it_over_and_a_change_replaces_it() {
     );
     assert_eq!(fetch.asked(), [URL], "not downloaded again");
 
-    // A new build of the third party: the old one undone by the install, the new downloaded.
+    // A new build of the third party: the old copy stays, recorded as it is, until the new one
+    // is in hand; then the new one replaces it.
     let v3 = release(
         "1.2.0",
         b"MZ AstraRED4.dll v3",
         &row(URL2, &fakeware(b"MZ FakeWare 1.1.0")),
     );
     let third = w.install(&v3);
-    assert!(
-        !w.root().join(FOLDER).exists(),
-        "the old build went with the old install"
+    assert!(!third.third_party[0].present, "ours, not the player's");
+    assert_eq!(
+        snapshot(&w.root().join(FOLDER)),
+        placed,
+        "still the old build"
     );
-    assert!(w.ledger().get("third_party").is_none());
+    assert_eq!(w.ledger()["third_party"][0]["sha256"], sha(&fakeware(DLL)));
     let r = w.third_party(&third, &fetch);
     assert!(matches!(
         outcomes(&r)[..],
@@ -500,11 +503,386 @@ fn an_update_carries_it_over_and_a_change_replaces_it() {
         fs::read(w.root().join(FOLDER).join("FakeWare.dll")).unwrap(),
         b"MZ FakeWare 1.1.0"
     );
+    assert_eq!(
+        w.ledger()["third_party"][0]["sha256"],
+        sha(&fakeware(b"MZ FakeWare 1.1.0"))
+    );
 
     // Dropped by the next release: undone.
     w.install(&release("1.3.0", b"MZ AstraRED4.dll v4", ""));
     assert!(!w.root().join(FOLDER).exists());
     assert!(w.ledger().get("third_party").is_none());
+}
+
+/// The launcher's temporary folders in the game's install folder.
+fn temporaries(w: &World) -> Vec<String> {
+    fs::read_dir(w.root())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".astra-tmp-"))
+        .collect()
+}
+
+/// An update to a new build of the third party while another mod sits beside it (a plugin of the
+/// player's in `red4ext/plugins`): the copy is still ours to replace, never left to the player as
+/// theirs — the old one stays in place and recorded until the new one is in hand, then the new
+/// one takes its place. The other mod is never touched.
+#[test]
+fn a_new_build_replaces_ours_even_beside_another_mod() {
+    let w = World::new("replace-beside");
+    let new = fakeware(b"MZ FakeWare 1.1.0");
+    let fetch = FakeFetch {
+        serve: vec![(URL.into(), fakeware(DLL)), (URL2.into(), new.clone())],
+        asked: RefCell::default(),
+    };
+    let first = w.install(&needs_fakeware());
+    w.third_party(&first, &fetch);
+    w.put("red4ext/plugins/TweakXL/TweakXL.dll", b"the player's");
+    let old = snapshot(&w.root().join(FOLDER));
+
+    let plan = w.install(&release("1.1.0", b"MZ AstraRED4.dll v2", &row(URL2, &new)));
+    assert!(!plan.third_party[0].present, "ours, not the player's");
+    assert_eq!(
+        snapshot(&w.root().join(FOLDER)),
+        old,
+        "the old copy stays until the new one is in hand"
+    );
+    let l = w.ledger();
+    assert_eq!(
+        l["third_party"][0]["sha256"],
+        sha(&fakeware(DLL)),
+        "recorded as the old copy: {l}"
+    );
+
+    let r = w.third_party(&plan, &fetch);
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    assert_eq!(
+        fs::read(w.root().join(FOLDER).join("FakeWare.dll")).unwrap(),
+        b"MZ FakeWare 1.1.0"
+    );
+    assert_eq!(w.ledger()["third_party"][0]["sha256"], sha(&new));
+    assert_eq!(
+        fs::read(w.root().join("red4ext/plugins/TweakXL/TweakXL.dll")).unwrap(),
+        b"the player's"
+    );
+    assert!(temporaries(&w).is_empty(), "{:?}", temporaries(&w));
+
+    // Ours at uninstall: kept whole for the other mod, by the same rule as any copy of ours.
+    let u = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(u.kept_third_party.len(), 1, "{u:?}");
+    assert_eq!(u.kept_third_party[0].reason, KEPT_OTHERS_IN_FOLDER);
+}
+
+/// A replacement that cannot be done — the new build cannot be had or is not the pinned one, a
+/// file of the old copy was changed by the player, or something of theirs is in its folder —
+/// leaves the old copy exactly where it is and recorded as ours: `unavailable`, with the author's
+/// page, nothing of the player's touched, nothing downloaded for a copy that is not as placed. A
+/// later run, once it can be done, replaces it.
+#[test]
+fn a_replacement_that_fails_leaves_the_old_copy_ours() {
+    let w = World::new("replace-fails");
+    let new = fakeware(b"MZ FakeWare 1.1.0");
+    let first = w.install(&needs_fakeware());
+    w.third_party(&first, &FakeFetch::serving(URL, fakeware(DLL)));
+    let plan = w.install(&release("1.1.0", b"MZ AstraRED4.dll v2", &row(URL2, &new)));
+    let old = snapshot(w.root());
+    let recorded = w.ledger()["third_party"].clone();
+    assert_eq!(recorded[0]["sha256"], sha(&fakeware(DLL)), "{recorded}");
+
+    for (fetch, code) in [
+        (FakeFetch::default(), codes::FETCH_FAILED),
+        (
+            FakeFetch::serving(URL2, fakeware(b"MZ FakeWare 9.9.9")),
+            codes::DIGEST_MISMATCH,
+        ),
+    ] {
+        let r = w.third_party(&plan, &fetch);
+        assert_eq!(unavailable(&r).0, code);
+        assert_eq!(r.entries[0].page, PAGE);
+        assert_eq!(snapshot(w.root()), old, "{code}");
+        assert_eq!(w.ledger()["third_party"], recorded, "{code}");
+    }
+
+    for (rel, reason) in [("LICENSE", "changed"), ("their-notes.txt", "not-ours")] {
+        let path = w.root().join(FOLDER).join(rel);
+        let before = fs::read(&path).ok();
+        w.put(&format!("{FOLDER}/{rel}"), b"the player's");
+        let changed = snapshot(w.root());
+        let fetch = FakeFetch::serving(URL2, new.clone());
+        let r = w.third_party(&plan, &fetch);
+        assert_eq!(
+            unavailable(&r),
+            (codes::THIRD_PARTY_CHANGED, Some(reason)),
+            "{rel}"
+        );
+        assert!(fetch.asked().is_empty(), "{rel}: nothing downloaded");
+        assert_eq!(snapshot(w.root()), changed, "{rel}");
+        assert_eq!(w.ledger()["third_party"], recorded, "{rel}");
+        match before {
+            Some(b) => fs::write(&path, b).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
+    }
+
+    let r = w.third_party(&plan, &FakeFetch::serving(URL2, new.clone()));
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    assert_eq!(w.ledger()["third_party"][0]["sha256"], sha(&new));
+    assert_eq!(
+        fs::read(w.root().join(FOLDER).join("FakeWare.dll")).unwrap(),
+        b"MZ FakeWare 1.1.0"
+    );
+}
+
+/// A copy of ours is used as ours only while every file of it still has its digest. Gone (its
+/// folder removed or emptied): the record goes and it is downloaded anew, after a reinstall or by
+/// the next run alone. A file missing or changed while others stay: left exactly as it is, still
+/// recorded, and `unavailable` (`third-party-changed`); the uninstall then removes only what is
+/// still ours.
+#[test]
+fn a_copy_is_ours_only_while_its_files_are() {
+    let same_build = || release("1.1.0", b"MZ AstraRED4.dll v2", &row(URL, &fakeware(DLL)));
+    let w = World::new("copy-gone");
+    let fetch = FakeFetch::serving(URL, fakeware(DLL));
+    let first = w.install(&needs_fakeware());
+    w.third_party(&first, &fetch);
+    fs::remove_dir_all(w.root().join(FOLDER)).unwrap();
+    let again = w.install(&same_build());
+    assert!(!again.third_party[0].present);
+    assert!(
+        w.ledger().get("third_party").is_none(),
+        "nothing of it to carry over"
+    );
+    let r = w.third_party(&again, &fetch);
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    assert_eq!(
+        fs::read(w.root().join(FOLDER).join("FakeWare.dll")).unwrap(),
+        DLL
+    );
+
+    // Emptied, its folders left, and the next run alone.
+    for f in ["FakeWare.dll", "LICENSE", "Scripts/FakeWare.reds"] {
+        fs::remove_file(w.root().join(FOLDER).join(f)).unwrap();
+    }
+    let r = w.third_party(&again, &fetch);
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    assert_eq!(fetch.asked().len(), 3);
+
+    for (edit, reason) in [("missing", "missing"), ("changed", "changed")] {
+        let w = World::new("copy-partial");
+        let fetch = FakeFetch::serving(URL, fakeware(DLL));
+        let first = w.install(&needs_fakeware());
+        w.third_party(&first, &fetch);
+        let dll = w.root().join(FOLDER).join("FakeWare.dll");
+        if edit == "missing" {
+            fs::remove_file(&dll).unwrap();
+        } else {
+            fs::write(&dll, b"MZ the player's own build").unwrap();
+        }
+        let again = w.install(&same_build());
+        let as_left = snapshot(&w.root().join(FOLDER));
+        let r = w.third_party(&again, &fetch);
+        assert_eq!(
+            unavailable(&r),
+            (codes::THIRD_PARTY_CHANGED, Some(reason)),
+            "{edit}"
+        );
+        assert_eq!(fetch.asked().len(), 1, "{edit}: nothing downloaded");
+        assert_eq!(snapshot(&w.root().join(FOLDER)), as_left, "{edit}");
+        assert_eq!(
+            w.ledger()["third_party"][0]["id"],
+            "fakeware",
+            "{edit}: still recorded"
+        );
+
+        let u = uninstall(&w.profile(), &w.target()).unwrap();
+        let left: Vec<String> = if w.root().join(FOLDER).exists() {
+            snapshot(&w.root().join(FOLDER)).into_keys().collect()
+        } else {
+            Vec::new()
+        };
+        if edit == "missing" {
+            assert_eq!(u.third_party_removed, ["fakeware"], "{u:?}");
+            assert!(left.is_empty(), "{left:?}");
+        } else {
+            assert_eq!(u.kept_third_party[0].reason, KEPT_CHANGED, "{u:?}");
+            assert_eq!(left, ["FakeWare.dll"]);
+        }
+    }
+}
+
+/// A Cyberpunk-shaped release whose one game file goes to `to`, with FakeWare's folder at
+/// `folder`.
+fn with_game_file(folder: &str, to: &str) -> Result<GiPackage, LauncherError> {
+    let m = format!(
+        "schema = 1\n\n[integration]\nid = \"astra.cyberpunk2077\"\nname = \"Astra in Cyberpunk 2077\"\nversion = \"1.0.0\"\nauthors = [\"t\"]\nlicense = \"MIT\"\n\n[target]\nexe = \"{EXE}\"\nplatforms = [\"windows-x64\"]\nanti_cheat = \"none\"\n\n[[game_files]]\nfrom = \"x.dll\"\nto = \"{to}\"\n{}",
+        row(URL, &fakeware(DLL)).replace(FOLDER, folder)
+    );
+    open(&zip(&[
+        E::File("astra-gi.toml", m.as_bytes()),
+        E::File("x.dll", b"MZ ours"),
+    ]))
+}
+
+/// No game file in a third party's folder, or in its place: not through `${game}` either, which
+/// only planning can judge (the program's folder is inside the install folder), and not a
+/// `${game_root}` file that IS the folder.
+#[test]
+fn no_game_file_lands_in_its_folder() {
+    let w = World::new("game-file-in-folder");
+    for to in ["${game}/plugins/FakeWare/x.dll", "${game}/plugins/FakeWare"] {
+        let pkg = with_game_file("bin/x64/plugins/FakeWare", to).unwrap();
+        let e = plan_install(&pkg, &w.target(), &w.profile()).unwrap_err();
+        assert_eq!(
+            (e.code, e.param("key")),
+            (
+                codes::MANIFEST_INVALID,
+                Some("integration.third_party[0].folder")
+            ),
+            "{to}"
+        );
+    }
+    let e = with_game_file(FOLDER, "${game_root}/red4ext/plugins/FakeWare").unwrap_err();
+    assert_eq!(
+        (e.code, e.param("key")),
+        (
+            codes::MANIFEST_INVALID,
+            Some("integration.third_party[0].folder")
+        )
+    );
+}
+
+/// An older release that shipped a file of its own in what is now the third party's folder: that
+/// file is the installed integration's, not the player's copy — the sheet does not call it
+/// present, the update removes it with the old install, and the third party is downloaded.
+#[test]
+fn the_old_installs_own_file_in_its_folder_is_not_the_players() {
+    let w = World::new("old-own-file");
+    let v0 = release(
+        "0.9.0",
+        b"MZ AstraRED4.dll v0",
+        "\n[[game_files]]\nfrom = \"red4ext/RED4ext.dll\"\nto = \"${game_root}/red4ext/plugins/FakeWare/FakeWare.dll\"\n",
+    );
+    w.install(&v0);
+    assert!(w.root().join(FOLDER).join("FakeWare.dll").is_file());
+
+    let plan = w.install(&needs_fakeware());
+    assert!(
+        !plan.third_party[0].present,
+        "the old install's own file, not the player's copy"
+    );
+    assert!(!w.root().join(FOLDER).exists(), "gone with the old install");
+    let r = w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+}
+
+/// `install_third_party` holds the community rule itself: an install whose ledger says it is a
+/// community integration's is refused (`community-limit{rule=third-party, id}`), and nothing is
+/// asked of the network.
+#[test]
+fn a_community_install_is_refused_by_the_download_itself() {
+    let w = World::new("community-ledger");
+    let plan = w.install(&needs_fakeware());
+    let mut l = w.ledger();
+    l["provenance"] = "community".into();
+    fs::write(
+        w.profile().join("astra-launcher-ledger.json"),
+        serde_json::to_vec_pretty(&l).unwrap(),
+    )
+    .unwrap();
+    let fetch = FakeFetch::serving(URL, fakeware(DLL));
+    let e = install_third_party(&plan, &w.target(), &fetch, &Ctx::silent()).unwrap_err();
+    assert_eq!(
+        (e.code, e.param("rule"), e.param("id")),
+        (
+            codes::COMMUNITY_LIMIT,
+            Some("third-party"),
+            Some("fakeware")
+        )
+    );
+    assert!(fetch.asked().is_empty());
+    assert!(!w.root().join(FOLDER).exists());
+}
+
+/// A temporary folder an earlier run could not remove (an antivirus held a file in it open) goes
+/// at the next placement of the same folder, and at the uninstall.
+#[test]
+fn a_temporary_folder_left_behind_goes_at_the_next_run() {
+    let w = World::new("leftover");
+    let before = snapshot(w.root());
+    let plan = w.install(&needs_fakeware());
+    let stale = ".FakeWare.astra-tmp-1-1";
+    w.put(&format!("{stale}/FakeWare.dll"), DLL);
+    w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+    assert!(
+        !w.root().join(stale).exists(),
+        "removed by the next placement"
+    );
+
+    w.put(&format!("{stale}/FakeWare.dll"), DLL);
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(snapshot(w.root()), before, "and by the uninstall");
+}
+
+/// Windows refuses to move a folder while a file in it is open (an antivirus reading a fresh DLL):
+/// the replacement waits that out instead of failing.
+#[cfg(windows)]
+#[test]
+fn a_file_held_open_for_a_moment_does_not_stop_the_replacement() {
+    let w = World::new("held-open");
+    let new = fakeware(b"MZ FakeWare 1.1.0");
+    let first = w.install(&needs_fakeware());
+    w.third_party(&first, &FakeFetch::serving(URL, fakeware(DLL)));
+    let plan = w.install(&release("1.1.0", b"MZ AstraRED4.dll v2", &row(URL2, &new)));
+    let dll = w.root().join(FOLDER).join("FakeWare.dll");
+    let (opened, wait) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let f = fs::File::open(&dll).unwrap();
+        opened.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(f);
+    });
+    wait.recv().unwrap();
+    let r = w.third_party(&plan, &FakeFetch::serving(URL2, new.clone()));
+    holder.join().unwrap();
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    assert!(temporaries(&w).is_empty(), "{:?}", temporaries(&w));
 }
 
 /// Restoring the game files takes the third party out too (the game folder as before Astra), and

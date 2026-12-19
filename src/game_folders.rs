@@ -128,8 +128,9 @@ fn on_disk(dirs: &GameDirs, folder: &[String]) -> Result<Option<PathBuf>> {
 
 /// Whether `dir` holds nothing but folders that hold nothing but folders (recursively; no file,
 /// no link): what a launcher before 0.9.0, whose uninstall removed no folder, leaves of a
-/// community integration's own folder. Unclaimed, as if absent (review R1).
-fn only_empty_folders(dir: &Path) -> bool {
+/// community integration's own folder. Unclaimed, as if absent (review R1). Also what a third
+/// party's folder may hold and still be placed into (`crate::third_party`).
+pub(crate) fn only_empty_folders(dir: &Path) -> bool {
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return false;
     }
@@ -240,7 +241,7 @@ pub(crate) fn leave(dirs: &GameDirs, ledger: &Ledger) {
 }
 
 /// Removes every empty folder below `dir` (deepest first), never following a link.
-fn remove_empty(dir: &Path) {
+pub(crate) fn remove_empty(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
