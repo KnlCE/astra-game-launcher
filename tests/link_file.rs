@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use astra_game_launcher::{
     EngineSet, GameTarget, LINK_FILE_ENV, LINK_FILE_NAME, LINK_FOLDER, LauncherError, LinkFile,
     Manifest, PLAY_ARM_FILE_NAME, Platform, ProcessPlan, Spawn, codes, launch, launch_with_link,
-    prepare_launch,
+    prepare_launch, relink,
 };
 use common::*;
 
@@ -246,6 +246,33 @@ fn a_refused_launch_leaves_no_fresh_link_file() {
     assert_eq!(e.code, codes::PATH_ESCAPES);
     assert!(spawn.texts.borrow().is_empty(), "nothing was started");
     assert!(w.link_file().is_dir() && !w.arm().exists());
+}
+
+/// A daemon restarted while the game runs rewrites the Play's link file for it: the new token and
+/// port in its place, byte for byte, nothing left beside it, nothing started; with no Play's
+/// folder yet it is made. A folder at the file's name is no link file of ours and refuses it.
+///
+/// Mutation: `relink` writing through a folder at the name; leaving the old file.
+#[test]
+fn relink_rewrites_the_link_file_of_a_running_game() {
+    let w = Lib::installed();
+    go(&w.plan(), &Seen::new(w.link_file(), false), Some(&link())).unwrap();
+    let mut fresh = link();
+    fresh.url = "ws://127.0.0.1:50000/link".to_owned();
+    fresh.token = "fresh-0123456789abcdefABCDEF_xyzQWERTYUIOPasdfg".to_owned();
+    relink(&w.profile(), &fresh).unwrap();
+    assert_eq!(fs::read(w.link_file()).unwrap(), fresh.to_json());
+    assert_eq!(names(&w.link_folder()), [LINK_FILE_NAME]);
+
+    let w = Lib::installed();
+    relink(&w.profile(), &fresh).unwrap();
+    assert_eq!(fs::read(w.link_file()).unwrap(), fresh.to_json());
+
+    let w = Lib::installed();
+    fs::create_dir_all(w.link_file()).unwrap();
+    let e = relink(&w.profile(), &fresh).unwrap_err();
+    assert_eq!(e.code, codes::PATH_ESCAPES, "{e:?}");
+    assert!(w.link_file().is_dir());
 }
 
 /// A spawn that fails takes the fresh link file away; a write that fails starts nothing.
