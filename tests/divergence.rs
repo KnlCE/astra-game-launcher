@@ -309,7 +309,7 @@ fn fixtures() -> BTreeSet<&'static str> {
     // extended-anti-cheat-* (merged plan §2.4, A§4.5)
     pinned.extend(extended_anti_cheat());
 
-    // unreal-modular (launcher 0.9.2)
+    // unreal-modular (after launcher 0.9.1)
     {
         unreal_modular();
         pinned.insert("unreal-modular");
@@ -318,7 +318,7 @@ fn fixtures() -> BTreeSet<&'static str> {
 }
 
 /// Row `unreal-modular`: Satisfactory's shape (tests/detect.rs `modular_unreal_game` lays the
-/// same). 0.4.1 finds the project's paks and no program; 0.9.2 runs the engine's own program,
+/// same). 0.4.1 finds the project's paks and no program; this crate runs the engine's own program,
 /// beside its module list, with high confidence. Nothing else in the detection differs.
 fn unreal_modular() {
     let t = Tmp::new("div-unreal-modular");
@@ -358,7 +358,7 @@ fn unreal_modular() {
                 "Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.modules"
             ))
         ),
-        "0.9.2: the engine's own program"
+        "now: the engine's own program"
     );
     let mut same = new.clone();
     same.exe = old.exe.clone();

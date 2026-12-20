@@ -13,7 +13,7 @@
 # and an uninstall that leaves a game file as it is says so (marketplace plan A§4.4, M2;
 # src/install.rs undo_game).
 # The detector's last row is a shape 0.4.1 had no rule for: a modular Unreal game, whose program is
-# the engine's own (src/engines/builtin/unreal.toml, launcher 0.9.2).
+# the engine's own (src/engines/builtin/unreal.toml, after launcher 0.9.1).
 # Everything else C1 and C1b hold byte for byte.
 #
 # One row per line: id | where | 0.4.1 | 0.5.0

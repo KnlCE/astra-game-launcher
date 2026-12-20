@@ -521,7 +521,7 @@ program, never by which game it is. There is no per-game rule.
    `Binaries/Win64/`: the one Steam launches when the hint names one, else the largest there
    (`Detection::exe_pick` says which). Only that folder is weighed, so a bootstrapper at the top
    (`PlayGTA3.exe`) or an installer in `Redistributables/` is never the game, and the engine's
-   own `Engine/Binaries/Win64/` never counts, but for one shape (0.9.2): a game built modular,
+   own `Engine/Binaries/Win64/` never counts, but for one shape (after 0.9.1): a game built modular,
    whose program is the engine's own `Engine/Binaries/Win64/<Target>-Win64-Shipping.exe` beside
    the build's module list `<Target>-Win64-Shipping.modules` (Satisfactory). Godot: `<stem>.pck`
    beside the program.
@@ -1041,7 +1041,7 @@ to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
   into: the plan and the ledger spell the on-disk folder, and no second folder of the package's
   spelling appears. Windows and Wine see one folder: nothing changes there.
 
-## 0.9.2: a modular Unreal game is detected
+## After 0.9.1: a modular Unreal game is detected
 
 A game built modular (its engine and its project as separate libraries) runs the engine's own
 program: Satisfactory's `Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe`. Every rule
