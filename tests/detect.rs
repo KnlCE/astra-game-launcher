@@ -136,6 +136,90 @@ fn unreal() {
     );
 }
 
+/// A modular Unreal game, Satisfactory's shape: the engine's own program in
+/// `Engine/Binaries/Win64/` beside the build's module list, the project's code and paks in a
+/// folder beside `Engine/`, a bootstrapper at the top. Launcher 0.4.1 found no program here, so
+/// this tree is C1's declared exception `unreal-modular` (tests/divergence.rs pins 0.4.1's side)
+/// and is asked of this crate alone, not through `checked`.
+fn modular_unreal_game(dir: &Path) {
+    write(&dir.join("FactoryGameSteam.exe"), b"MZ bootstrap");
+    let engine = dir.join("Engine/Binaries/Win64");
+    write(&engine.join("FactoryGameSteam-Win64-Shipping.exe"), b"MZ");
+    write(
+        &engine.join("FactoryGameSteam-Win64-Shipping.modules"),
+        b"{}",
+    );
+    write(
+        &engine.join("FactoryGameSteam-Core-Win64-Shipping.dll"),
+        b"MZ",
+    );
+    write(&engine.join("CrashReportClient.exe"), b"MZ");
+    write(
+        &dir.join("FactoryGame/Binaries/Win64/FactoryGameSteam-FactoryGame-Win64-Shipping.dll"),
+        b"MZ",
+    );
+    write(
+        &dir.join("FactoryGame/Content/Paks/FactoryGame-Windows.pak"),
+        b"pak",
+    );
+}
+
+#[test]
+fn a_modular_unreal_game_runs_the_engines_own_program() {
+    let t = Tmp::new("unreal-modular");
+    modular_unreal_game(t.path());
+    for hint in [None, Some("FactoryGameSteam.exe")] {
+        let d = astra_game_launcher::detect_with(t.path(), hint).unwrap();
+        assert_eq!(
+            (eng(&d), d.confidence, d.binary),
+            (Engine::Unreal, Confidence::High, Binary::Windows),
+            "hint {hint:?}"
+        );
+        assert_eq!(
+            d.exe,
+            p("Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe"),
+            "hint {hint:?}"
+        );
+        assert_eq!(
+            d.evidence,
+            p("Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.modules"),
+            "the module list says why"
+        );
+    }
+}
+
+#[test]
+fn a_shipping_program_beside_a_module_list_outside_engine_is_not_the_modular_shape() {
+    // Without the module list: no modular build, and every rule still skips `Engine/` (0.4.1).
+    let t = Tmp::new("unreal-modular-no-list");
+    modular_unreal_game(t.path());
+    std::fs::remove_file(t.join("Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.modules"))
+        .unwrap();
+    let d = detect(t.path()).unwrap();
+    assert_eq!(
+        (eng(&d), d.confidence, d.exe),
+        (Engine::Unreal, Confidence::Low, None)
+    );
+
+    // A module list beside a program in some other project's `Binaries/Win64/`: the rule asks
+    // for `Engine/` itself, so the project's own rules answer, as 0.4.1's did.
+    let t = Tmp::new("unreal-modular-elsewhere");
+    write(
+        &t.join("Tool/Binaries/Win64/Tool-Win64-Shipping.exe"),
+        b"MZ",
+    );
+    write(
+        &t.join("Tool/Binaries/Win64/Tool-Win64-Shipping.modules"),
+        b"{}",
+    );
+    let d = detect(t.path()).unwrap();
+    assert_eq!(
+        (eng(&d), d.confidence),
+        (Engine::Unreal, Confidence::Low),
+        "the half pairing, no paks"
+    );
+}
+
 #[test]
 fn godot_with_a_pck_beside_the_exe() {
     let t = Tmp::new("godot");
