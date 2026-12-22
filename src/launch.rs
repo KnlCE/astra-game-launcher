@@ -558,6 +558,24 @@ pub fn launch_with_link(
     Ok(())
 }
 
+/// Astra Link's discovery file rewritten for a game that is already running: the daemon that
+/// minted its Play's token restarted while the game ran, so that token and its port are gone, and
+/// a Link-capable integration that rereads `<profile>/link/astra-link.json` while the game runs
+/// reaches the new daemon with `link`.
+///
+/// Written as [`launch_with_link`] writes it — under the profile lock, through the `link` folder
+/// held open (made when missing, a link or a file there refused), never through a link, a link or
+/// a folder at the file's name refused (`path-escapes`), atomically, mode `0600` on Unix — with no
+/// plan and nothing started: the game is running already.
+pub fn relink(profile: &Path, link: &LinkFile) -> Result<()> {
+    let profile = canonical_dir(profile)?;
+    let _lock = ProfileLock::acquire(&profile)?;
+    let link_dir = SafeDir::open(&profile, &[LINK_DIR.to_owned()], true)?
+        .ok_or_else(|| LauncherError::new(codes::PATH_ESCAPES))?;
+    link_dir.check_regular_or_absent(LINK_FILE)?;
+    link_dir.write_atomic(LINK_FILE, &link.to_json(), true)
+}
+
 /// A play-arm written before `decided_unix_ms` (ms since the UNIX epoch): the crash guard's
 /// compare-and-delete. Under the profile lock (so no [`launch`] writes a fresh arm in between) it
 /// reads `<profile>/play-arm.json` without following a link and without waiting on a FIFO, and
