@@ -99,7 +99,7 @@ pub use launch::{
     LINK_FILE_ENV, LINK_FILE_SCHEMA, LinkFile, MODS_CHOICE_UNREADABLE, MODS_PACK_PATH_REFUSED,
     ProcessPlan, STEAM_LAUNCH_OPTIONS_DOORSTOP, Spawn, StdSpawn, SteamCommand, find_steam,
     find_steam_command, launch, launch_linked, launch_with, launch_with_link, prepare_launch,
-    prepare_launch_with, remove_play_arm_if_older,
+    prepare_launch_with, relink, remove_play_arm_if_older,
 };
 pub use ledger::{
     LEDGER_SCHEMA, Ledger, LedgerBackup, LedgerFile, LedgerGame, LedgerGameFile, LedgerSource,

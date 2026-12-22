@@ -1041,7 +1041,20 @@ to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
   into: the plan and the ledger spell the on-disk folder, and no second folder of the package's
   spelling appears. Windows and Wine see one folder: nothing changes there.
 
-## After 0.9.1: a modular Unreal game is detected
+## Astra Link's file rewritten for a running game (unreleased)
+
+- **For Astra (the library):** `relink(profile, &LinkFile)` writes `<profile>/link/astra-link.json`
+  for a game that is already running, when the daemon that minted its Play's token restarted
+  while the game ran (that token and its port are gone). It writes by `launch_with_link`'s rules:
+  under the profile lock, through the `link` folder held open (made when missing; a link or a file
+  named `link` refuses, `path-escapes`), a link or a folder at the file's name refused
+  (`path-escapes`), atomically through a temporary file in `link/`, `0600` on Unix. No plan, no
+  check of the game, nothing started.
+- **For a game integration's author:** a Link-capable integration that rereads the file while the
+  game runs (after its socket closes or a token is refused) reaches the restarted Astra with the
+  new `url` and `token`. The file's JSON is unchanged.
+
+## A modular Unreal game is detected (unreleased)
 
 A game built modular (its engine and its project as separate libraries) runs the engine's own
 program: Satisfactory's `Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe`. Every rule
