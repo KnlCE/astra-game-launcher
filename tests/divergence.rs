@@ -308,7 +308,63 @@ fn fixtures() -> BTreeSet<&'static str> {
 
     // extended-anti-cheat-* (merged plan §2.4, A§4.5)
     pinned.extend(extended_anti_cheat());
+
+    // unreal-modular (after launcher 0.9.1)
+    {
+        unreal_modular();
+        pinned.insert("unreal-modular");
+    }
     pinned
+}
+
+/// Row `unreal-modular`: Satisfactory's shape (tests/detect.rs `modular_unreal_game` lays the
+/// same). 0.4.1 finds the project's paks and no program; this crate runs the engine's own program,
+/// beside its module list, with high confidence. Nothing else in the detection differs.
+fn unreal_modular() {
+    let t = Tmp::new("div-unreal-modular");
+    let d = t.path();
+    write(&d.join("FactoryGameSteam.exe"), b"MZ bootstrap");
+    let engine = d.join("Engine/Binaries/Win64");
+    write(&engine.join("FactoryGameSteam-Win64-Shipping.exe"), b"MZ");
+    write(
+        &engine.join("FactoryGameSteam-Win64-Shipping.modules"),
+        b"{}",
+    );
+    write(
+        &d.join("FactoryGame/Binaries/Win64/FactoryGameSteam-FactoryGame-Win64-Shipping.dll"),
+        b"MZ",
+    );
+    write(
+        &d.join("FactoryGame/Content/Paks/FactoryGame-Windows.pak"),
+        b"pak",
+    );
+    let old = answered(legacy(d, None));
+    assert_eq!(
+        (
+            old.engine.as_str(),
+            old.exe.as_deref(),
+            old.evidence.as_deref()
+        ),
+        ("unreal", None, Some(Path::new("FactoryGame"))),
+        "0.4.1: the paks, no program"
+    );
+    let new = detect_with(d, None).unwrap();
+    let program = Path::new("Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe");
+    assert_eq!(
+        (new.exe.as_deref(), new.evidence.as_deref()),
+        (
+            Some(program),
+            Some(Path::new(
+                "Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.modules"
+            ))
+        ),
+        "now: the engine's own program"
+    );
+    let mut same = new.clone();
+    same.exe = old.exe.clone();
+    same.evidence = old.evidence.clone();
+    same.confidence = old.confidence;
+    assert_eq!(json(&same), json(&old), "nothing else differs");
 }
 
 /// Rows `extended-anti-cheat-<code>`: each name its public source gives (src/detect.rs cites

@@ -521,7 +521,10 @@ program, never by which game it is. There is no per-game rule.
    `Binaries/Win64/`: the one Steam launches when the hint names one, else the largest there
    (`Detection::exe_pick` says which). Only that folder is weighed, so a bootstrapper at the top
    (`PlayGTA3.exe`) or an installer in `Redistributables/` is never the game, and the engine's
-   own `Engine/Binaries/Win64/` never counts. Godot: `<stem>.pck` beside the program.
+   own `Engine/Binaries/Win64/` never counts, but for one shape (after 0.9.1): a game built modular,
+   whose program is the engine's own `Engine/Binaries/Win64/<Target>-Win64-Shipping.exe` beside
+   the build's module list `<Target>-Win64-Shipping.modules` (Satisfactory). Godot: `<stem>.pck`
+   beside the program.
 
 Weaker signs answer at Low confidence: a pre-2017.2 Unity game (no `UnityPlayer`; ranked with
 the others by depth), half an Unreal pairing (paks with no program take their build's flavour
@@ -1050,6 +1053,17 @@ to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
 - **For a game integration's author:** a Link-capable integration that rereads the file while the
   game runs (after its socket closes or a token is refused) reaches the restarted Astra with the
   new `url` and `token`. The file's JSON is unchanged.
+
+## A modular Unreal game is detected (unreleased)
+
+A game built modular (its engine and its project as separate libraries) runs the engine's own
+program: Satisfactory's `Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe`. Every rule
+skipped `Engine/`, so detection found the project's paks and no program, and Astra said the
+game's program was not found. The built-in Unreal descriptor's new rule takes a
+`-Win64-Shipping.exe` in exactly `Engine/Binaries/Win64/` when the build's module list
+`<stem>.modules` sits beside it (UnrealBuildTool writes it for a modular build only), at High
+confidence, with the module list as `evidence`. Canary C1's declared exception
+`unreal-modular` (`tests/corpus/divergence.txt`).
 
 ## Safety rules the code enforces
 

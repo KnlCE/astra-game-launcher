@@ -1,6 +1,7 @@
 # Built-in engine descriptor: Unreal Engine. Astra's own (first-party), asked in Pass A before any
 # other descriptor, and held byte for byte to launcher 0.4.1's src/detect.rs (canary C1). The 0.4.1
-# function each rule replaces is named beside it.
+# function each rule replaces is named beside it; a rule 0.4.1 had no function for says so, and is
+# one of C1's declared exceptions (tests/corpus/divergence.txt).
 schema = "astra.engine/1"
 
 [engine]
@@ -45,6 +46,25 @@ binary = "windows"
 evidence = "{project}"
 named_alike = "{project.leaf}"
 bootstrap = { hint_stem = "{project.leaf}" }
+
+# `unreal_modular()`, new after launcher 0.9.1 (no 0.4.1 function: canary C1's declared exception
+# `unreal-modular`): a game built modular, the engine and the project as separate libraries, whose
+# program is the engine's own `Engine/Binaries/Win64/<Target>-Win64-Shipping.exe` (Satisfactory:
+# `FactoryGameSteam-Win64-Shipping.exe`, its project's code `FactoryGame/Binaries/Win64/*.dll`).
+# UnrealBuildTool writes the build's module list `<Target>-Win64-Shipping.modules` beside the
+# program of a modular build only. `{project}` is `Engine` itself, which the second check holds it
+# to; the project's own folder beside `Engine/` is one a path here cannot name.
+[[rule]]
+tier = "strong"
+programs = { suffix = "-win64-shipping.exe", at = "{project}/Binaries/Win64" }
+require = [
+  { listed = "{stem}.modules", kind = "file", as = "modules" },
+  { child = "{project.parent}/Engine/Binaries/Win64/{name}", kind = "file" },
+]
+code = "unreal"
+confidence = "high"
+binary = "windows"
+evidence = "{modules}"
 
 # `pass_a()`'s half pairing: when no rule above named a game, the shipping program without
 # `Content/Paks/`.

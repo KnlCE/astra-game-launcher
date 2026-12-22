@@ -12,6 +12,8 @@
 # proxy_folder_gained),
 # and an uninstall that leaves a game file as it is says so (marketplace plan A§4.4, M2;
 # src/install.rs undo_game).
+# The detector's last row is a shape 0.4.1 had no rule for: a modular Unreal game, whose program is
+# the engine's own (src/engines/builtin/unreal.toml, after launcher 0.9.1).
 # Everything else C1 and C1b hold byte for byte.
 #
 # One row per line: id | where | 0.4.1 | 0.5.0
@@ -31,3 +33,4 @@ extended-anti-cheat-ea-javelin | a game folder holding EA Javelin's files (EAAnt
 extended-anti-cheat-anti-cheat-expert | a game folder holding ACE's folders (AntiCheatExpert/, AceAntibotClient/) | no marker, plans | anti_cheat anti-cheat-expert, and an anti-cheat refusal, kind anti-cheat-expert
 extended-anti-cheat-equ8 | a game folder holding EQU8's equ8_conf.json | no marker, plans | anti_cheat equ8, and an anti-cheat refusal, kind equ8
 extended-anti-cheat-denuvo-anti-cheat | a game folder holding Denuvo Anti-Cheat's files (denuvo-anti-cheat*.sys/.exe/.dll, Denuvo Anti-Cheat Installer.exe) | no marker, plans | anti_cheat denuvo-anti-cheat, and an anti-cheat refusal, kind denuvo-anti-cheat
+unreal-modular | a modular Unreal game (Satisfactory): the engine's own Engine/Binaries/Win64/<Target>-Win64-Shipping.exe beside the build's module list <Target>-Win64-Shipping.modules, the project's code and paks in a folder beside Engine/ | unreal with low confidence: the project's paks, no program | unreal with high confidence: that program, evidence the module list
