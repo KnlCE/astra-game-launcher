@@ -354,6 +354,182 @@ fn a_changed_file_stays_and_the_rest_go() {
     );
 }
 
+/// What the mod writes into its own folder while the game runs.
+const LOG: &str = "red4ext/plugins/FakeWare/FakeWare.log";
+const SAVED: &str = "red4ext/plugins/FakeWare/Persistent/state.dat";
+
+/// Installed, played and uninstalled: ours gone from its folder, the mod's own files left there.
+fn played_and_uninstalled(w: &World) {
+    let plan = w.install(&needs_fakeware());
+    w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+    w.put(LOG, b"a log");
+    w.put(SAVED, b"a saved state");
+    let u = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(u.third_party_removed, ["fakeware"]);
+    assert!(u.kept_third_party.is_empty(), "{u:?}");
+    assert!(!w.root().join(FOLDER).join("FakeWare.dll").exists());
+    assert_eq!(fs::read(w.root().join(LOG)).unwrap(), b"a log");
+    assert_eq!(fs::read(w.root().join(SAVED)).unwrap(), b"a saved state");
+}
+
+/// What the mod wrote while the game ran is no copy of the player's: the next install downloads
+/// it again beside those files, which stay as they are, and so does the one after.
+#[test]
+fn what_a_played_game_left_does_not_stop_the_next_install() {
+    let w = World::new("played");
+    for _ in 0..2 {
+        played_and_uninstalled(&w);
+        let left = snapshot(w.root());
+
+        let plan = w.install(&needs_fakeware());
+        assert!(!plan.third_party[0].present, "{:?}", plan.third_party);
+        let fetch = FakeFetch::serving(URL, fakeware(DLL));
+        let r = w.third_party(&plan, &fetch);
+        assert_eq!(
+            outcomes(&r),
+            [&ThirdPartyOutcome::Placed {
+                files: 3,
+                downloaded: true
+            }]
+        );
+        assert_eq!(r.entries[0].leftover, None);
+        assert_eq!(fetch.asked(), [URL]);
+        assert!(temporaries(&w).is_empty());
+        assert_eq!(
+            snapshot(&w.root().join(FOLDER))
+                .into_keys()
+                .collect::<Vec<_>>(),
+            [
+                "FakeWare.dll",
+                "FakeWare.log",
+                "LICENSE",
+                "Persistent/",
+                "Persistent/state.dat",
+                "Scripts/",
+                "Scripts/FakeWare.reds"
+            ]
+        );
+        assert_eq!(fs::read(w.root().join(LOG)).unwrap(), b"a log");
+        assert_eq!(fs::read(w.root().join(SAVED)).unwrap(), b"a saved state");
+        assert_eq!(
+            w.ledger()["third_party"][0]["files"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // Ours go again, and theirs stay as the first uninstall left them.
+        uninstall(&w.profile(), &w.target()).unwrap();
+        assert_eq!(snapshot(w.root()), left);
+    }
+}
+
+/// The player puts their own copy in after the uninstall, over what the game left: it is theirs,
+/// used as it is and never touched. So is a file of ours they had changed.
+#[test]
+fn a_copy_of_the_players_beside_what_was_left_is_theirs() {
+    let w = World::new("played-theirs");
+    played_and_uninstalled(&w);
+    w.put(&format!("{FOLDER}/FakeWare.dll"), b"MZ their own FakeWare");
+    theirs(&w);
+
+    let w = World::new("played-changed");
+    let plan = w.install(&needs_fakeware());
+    w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+    w.put(LOG, b"a log");
+    w.put(&format!("{FOLDER}/FakeWare.dll"), b"MZ their own build");
+    let u = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(u.kept_third_party[0].reason, KEPT_CHANGED);
+    theirs(&w);
+}
+
+/// Only the mod's own logs and saved state are nobody's copy. Anything else in the folder may be a
+/// copy the player switched off or is putting in: theirs, whatever lies beside it.
+#[test]
+fn anything_but_logs_and_saved_state_is_theirs() {
+    for rel in [
+        "FakeWare.dll.disabled",
+        "FakeWare.dll.part",
+        "FakeWare.dll/x.txt",
+        "Scripts/FakeWare.reds",
+        "license",
+        "logs/FakeWare.log",
+    ] {
+        let w = World::new("leftovers-and");
+        w.put(LOG, b"a log");
+        w.put(SAVED, b"a saved state");
+        w.put(&format!("{FOLDER}/{rel}"), b"the player's");
+        theirs(&w);
+    }
+}
+
+/// Logs behind a link are never written beside: the folder is the player's to have moved.
+#[cfg(unix)]
+#[test]
+fn logs_behind_a_link_are_theirs() {
+    for linked in [FOLDER, "red4ext/plugins/FakeWare/Persistent"] {
+        let w = World::new("leftovers-linked");
+        let elsewhere = w.profiles.join("elsewhere");
+        write(&elsewhere.join("FakeWare.log"), b"a log");
+        let at = w.root().join(linked);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+        let plan = w.install(&needs_fakeware());
+        assert!(plan.third_party[0].present, "{linked}");
+        let r = w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+        assert_eq!(outcomes(&r), [&ThirdPartyOutcome::Theirs], "{linked}");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1, "{linked}");
+    }
+}
+
+/// An install over the folder as it is now uses it, downloads nothing, records nothing, and
+/// neither it nor its uninstall changes a byte there.
+fn theirs(w: &World) {
+    let before = snapshot(&w.root().join(FOLDER));
+    let plan = w.install(&needs_fakeware());
+    assert!(plan.third_party[0].present, "{:?}", plan.third_party);
+    let fetch = FakeFetch::serving(URL, fakeware(DLL));
+    let r = w.third_party(&plan, &fetch);
+    assert_eq!(outcomes(&r), [&ThirdPartyOutcome::Theirs]);
+    assert!(fetch.asked().is_empty());
+    assert!(w.ledger().get("third_party").is_none());
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(snapshot(&w.root().join(FOLDER)), before);
+}
+
+/// A download that fails, or an archive with a file where the game left one: the entry is
+/// `unavailable`, what was left stays as it was, and a later try places it.
+#[test]
+fn a_failed_download_leaves_what_was_left_as_it_was() {
+    let w = World::new("played-offline");
+    played_and_uninstalled(&w);
+    let left = snapshot(&w.root().join(FOLDER));
+    let plan = w.install(&needs_fakeware());
+    let r = w.third_party(&plan, &FakeFetch::default());
+    assert_eq!(unavailable(&r).0, codes::FETCH_FAILED);
+    assert_eq!(snapshot(&w.root().join(FOLDER)), left);
+    let r = w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    uninstall(&w.profile(), &w.target()).unwrap();
+
+    let with_log = zip(&[
+        E::File("red4ext/plugins/FakeWare/FakeWare.dll", DLL),
+        E::File("red4ext/plugins/FakeWare/fakeware.log", b"the author's"),
+    ]);
+    let plan = w.install(&release("1.0.0", b"MZ AstraRED4.dll", &row(URL, &with_log)));
+    let r = w.third_party(&plan, &FakeFetch::serving(URL, with_log));
+    assert_eq!(unavailable(&r).0, codes::GAME_FOLDER_TAKEN);
+    assert_eq!(snapshot(&w.root().join(FOLDER)), left);
+    assert!(temporaries(&w).is_empty());
+}
+
 /// An archive that is not what the manifest pins, or that cannot be had: the entry is
 /// `unavailable` with the author's page, and nothing of it is left — the game folder exactly as
 /// the install left it, no record. The integration stays installed.
