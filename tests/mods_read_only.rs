@@ -119,6 +119,7 @@ const WRITES: &[&str] = &[
     "third_party::stage(",
     "third_party::undo(",
     "third_party::write_new(",
+    "third_party::merge(",
     "apply_prefix(",
     "restore_prefix(",
     "O_WRONLY",
